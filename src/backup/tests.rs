@@ -1077,6 +1077,32 @@ fn factory_reset_overlay_and_full() {
 }
 
 #[test]
+fn link_reset_removes_only_the_link_state() {
+    let f = fixture();
+    write(&f.application.join("link/keys/op-1.pem"), b"KEY");
+    write(&f.application.join("link/journal.json"), b"{}");
+    std::os::unix::fs::symlink("../docker", f.application.join("link/escape")).unwrap();
+    assert!(link_present(&f.application));
+    let r = link_reset(&f.application, &mut no_progress(), &CancelToken::new()).unwrap();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(r.link_removed, 5);
+    assert!(!f.application.join("link").exists());
+    assert!(f.application.join("docker/volumes/v1/_data/db").exists(), "symlink not followed");
+    assert!(!link_present(&f.application));
+    // nothing there: no error
+    let r = link_reset(&f.application, &mut no_progress(), &CancelToken::new()).unwrap();
+    assert_eq!(r.link_removed, 0);
+}
+
+#[test]
+fn link_state_is_excluded_from_backups() {
+    assert!(PartitionRole::Application.is_excluded(b"link"));
+    assert!(PartitionRole::Application.is_excluded(b"link/keys/op-1.pem"));
+    assert!(!PartitionRole::Application.is_excluded(b"linked"));
+    assert!(!PartitionRole::Overlay.is_excluded(b"link"));
+}
+
+#[test]
 fn space_check_and_split_detection() {
     let f = fixture();
     let s = check_space(&[(PartitionRole::Overlay, &f.overlay)], &f.stick).unwrap();

@@ -15,7 +15,7 @@ use crate::backend::{PartRole, Stick};
 use crate::backup::{ImportMode, PartitionRole, RESET_CONFIRM_WORD};
 use crate::backup_jobs::{
     self, describe_backup, device_identity, export_summary, import_summary, reset_summary,
-    ExportRequest, FoundBackup, ImportRequest, ResetRequest,
+    ExportRequest, FoundBackup, ImportRequest, ResetKind, ResetRequest,
 };
 use crate::tasks::{format_bytes, lock, TaskCtx, TaskFailure, TaskKind, TaskState};
 use crate::texts;
@@ -39,10 +39,13 @@ pub fn menu() -> Tree {
         })
         .delimiter()
         .leaf("Reset configuration", |s| {
-            crate::ui::access::require(s, "configuration reset", |s| reset_start(s, false))
+            crate::ui::access::require(s, "configuration reset", |s| reset_start(s, ResetKind::Config))
         })
         .leaf("Full factory reset", |s| {
-            crate::ui::access::require(s, "full factory reset", |s| reset_start(s, true))
+            crate::ui::access::require(s, "full factory reset", |s| reset_start(s, ResetKind::Full))
+        })
+        .leaf("Reset XorOS Link", |s| {
+            crate::ui::access::require(s, "XorOS Link reset", |s| reset_start(s, ResetKind::Link))
         })
         .delimiter()
         .leaf(
@@ -527,43 +530,47 @@ fn import_confirm(s: &mut Ui, req: ImportRequest) {
 // --------------------------------------------------------------------------------------------
 // factory reset (RST-1..3)
 
-fn reset_title(full: bool) -> &'static str {
-    if full {
-        texts::TITLE_FULL_RESET
-    } else {
-        texts::TITLE_CONFIG_RESET
-    }
-}
-
-fn reset_start(s: &mut Ui, full: bool) {
+fn reset_start(s: &mut Ui, kind: ResetKind) {
     let Some(app) = app(s) else { return };
     pop_to_base(s);
     if write_busy(s, &app) {
         return;
     }
+    if kind == ResetKind::Link {
+        // RST-4 only when there is XorOS Link state; no backup offer: the state is never in a backup (BAK-1a).
+        match backup_jobs::link_state_present(app.backend.as_ref()) {
+            Ok(true) => reset_confirm(s, kind, false),
+            Ok(false) => s.add_layer(dialogs::text_screen(
+                kind.title(),
+                "This device has no XorOS Link state (/opt/link): it is not enrolled, nothing to reset.",
+            )),
+            Err(e) => s.add_layer(dialogs::text_screen(kind.title(), &format!("Cannot check: {e}"))),
+        }
+        return;
+    }
     // RST-3: offer an export first when a stick is present.
     let sticks = app.backend.external_sticks().unwrap_or_default();
     if sticks.is_empty() {
-        reset_options(s, full);
+        reset_options(s, kind);
         return;
     }
     s.add_layer(closable(
         Dialog::around(TextView::new(texts::RESET_OFFER_EXPORT).max_width(MAX_W))
-            .title(reset_title(full))
+            .title(kind.title())
             .button("Export first", |s| {
                 s.pop_layer();
                 export_start(s);
             })
             .button("Continue without backup", move |s| {
                 s.pop_layer();
-                reset_options(s, full);
+                reset_options(s, kind);
             })
             .dismiss_button(texts::BTN_CANCEL),
     ));
 }
 
-fn reset_options(s: &mut Ui, full: bool) {
-    let explanation = if full {
+fn reset_options(s: &mut Ui, kind: ResetKind) {
+    let explanation = if kind == ResetKind::Full {
         texts::FULL_RESET_EXPLANATION
     } else {
         texts::CONFIG_RESET_EXPLANATION
@@ -578,19 +585,19 @@ fn reset_options(s: &mut Ui, full: bool) {
         );
     s.add_layer(closable(
         Dialog::around(layout)
-            .title(reset_title(full))
+            .title(kind.title())
             .button("Next", move |s| {
                 let reset_rescue = s
                     .call_on_name(RESET_RESCUE_BOX, |c: &mut Checkbox| c.is_checked())
                     .unwrap_or(false);
                 s.pop_layer();
-                reset_confirm(s, full, reset_rescue);
+                reset_confirm(s, kind, reset_rescue);
             })
             .dismiss_button(texts::BTN_CANCEL),
     ));
 }
 
-fn reset_confirm(s: &mut Ui, full: bool, reset_rescue_settings: bool) {
+fn reset_confirm(s: &mut Ui, kind: ResetKind, reset_rescue_settings: bool) {
     let Some(app) = app(s) else { return };
     let layout = app.backend.layout().ok();
     let dev = |r: PartRole| {
@@ -600,44 +607,52 @@ fn reset_confirm(s: &mut Ui, full: bool, reset_rescue_settings: bool) {
             .map(|e| e.device.clone())
             .unwrap_or_else(|| "?".into())
     };
-    let mut text = format!(
-        "This deletes the content of overlay ({}){}",
-        dev(PartRole::Overlay),
-        if reset_rescue_settings {
-            " including the rescue settings"
-        } else {
-            " (rescue settings are kept)"
-        }
-    );
-    if full {
-        text.push_str(&format!(
+    let mut text = if kind == ResetKind::Link {
+        format!(
+            "{}\n\nThis deletes /link on application ({}).",
+            texts::LINK_RESET_EXPLANATION,
+            dev(PartRole::Application)
+        )
+    } else {
+        format!(
+            "This deletes the content of overlay ({}){}",
+            dev(PartRole::Overlay),
+            if reset_rescue_settings {
+                " including the rescue settings"
+            } else {
+                " (rescue settings are kept)"
+            }
+        )
+    };
+    match kind {
+        ResetKind::Full => text.push_str(&format!(
             "\nand ALL data on application ({}).",
             dev(PartRole::Application)
-        ));
-    } else {
-        text.push('.');
+        )),
+        ResetKind::Config => text.push('.'),
+        ResetKind::Link => {}
     }
     text.push_str("\n\nThis cannot be undone.");
     dialogs::confirm_typed(
         s,
-        reset_title(full),
+        kind.title(),
         &text,
         RESET_CONFIRM_WORD,
         move |s, typed| {
             let req = ResetRequest {
-                full,
+                kind,
                 reset_rescue_settings,
                 confirmation: typed,
             };
             let req2 = req.clone();
             run_job(
                 s,
-                reset_title(full),
+                kind.title(),
                 "Reset failed",
                 move |app, ctx| backup_jobs::run_reset(app.backend.as_ref(), &req, ctx),
                 move |s, rep| {
                     s.add_layer(dialogs::text_screen(
-                        reset_title(full),
+                        kind.title(),
                         &reset_summary(&req2, &rep),
                     ))
                 },

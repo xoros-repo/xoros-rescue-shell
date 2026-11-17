@@ -48,7 +48,7 @@ pub use meta::{
     STICK_BACKUP_DIR,
 };
 pub use progress::{CancelToken, Phase, Progress, ProgressFn};
-pub use reset::{factory_reset, reset_confirmed, ResetReport, RESET_CONFIRM_WORD};
+pub use reset::{factory_reset, link_present, link_reset, reset_confirmed, ResetReport, RESET_CONFIRM_WORD};
 pub use split::PartInfo;
 pub(crate) use split::SplitWriter;
 

@@ -572,19 +572,39 @@ pub fn import_summary(name: &str, o: &ImportOutcome) -> String {
 }
 
 // --------------------------------------------------------------------------------------------
-// factory reset (RST-1..3)
+// factory reset (RST-1..4)
+
+/// Which reset (section 6.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResetKind {
+    /// RST-1: the content of `overlay` (the normal system's `/etc` changes).
+    Config,
+    /// RST-2: `overlay` and all data on `application`.
+    Full,
+    /// RST-4: only the XorOS Link state `application:/link`.
+    Link,
+}
+
+impl ResetKind {
+    pub fn title(self) -> &'static str {
+        match self {
+            ResetKind::Config => crate::texts::TITLE_CONFIG_RESET,
+            ResetKind::Full => crate::texts::TITLE_FULL_RESET,
+            ResetKind::Link => crate::texts::TITLE_LINK_RESET,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResetRequest {
-    /// RST-2: also delete all data on `application`.
-    pub full: bool,
-    /// Also delete the rescue shell's own `rescue/` directory on the overlay (RST-1).
+    pub kind: ResetKind,
+    /// Also delete the rescue shell's own `rescue/` directory on the overlay (RST-1, RST-2).
     pub reset_rescue_settings: bool,
     /// What the user typed; must be [`backup::RESET_CONFIRM_WORD`] (RST-3).
     pub confirmation: String,
 }
 
-/// Factory reset (RST-1/RST-2). Runs in a worker thread.
+/// Factory reset (RST-1/RST-2/RST-4). Runs in a worker thread.
 pub fn run_reset(
     backend: &dyn SystemBackend,
     req: &ResetRequest,
@@ -597,10 +617,32 @@ pub fn run_reset(
         )));
     }
     ctx.set_message("Mounting");
+    let cancel = ctx.cancel_token().clone();
+    if req.kind == ResetKind::Link {
+        let application = backend
+            .mount_partition(PartRole::Application, true)
+            .map_err(backend_err)?;
+        if !backup::link_present(application.path()) {
+            application.unmount().map_err(backend_err)?;
+            return Err(TaskFailure::Error(
+                "This device has no XorOS Link state: nothing to reset.".into(),
+            ));
+        }
+        let report = backup::link_reset(application.path(), &mut task_progress(ctx), &cancel)?;
+        sync_all();
+        application.unmount().map_err(backend_err)?;
+        log::info!(
+            "XorOS Link reset: {} entries removed, {} error(s)",
+            report.link_removed,
+            report.errors.len()
+        );
+        return Ok(report);
+    }
+    let full = req.kind == ResetKind::Full;
     let overlay = backend
         .mount_partition(PartRole::Overlay, true)
         .map_err(backend_err)?;
-    let application = if req.full {
+    let application = if full {
         Some(
             backend
                 .mount_partition(PartRole::Application, true)
@@ -609,7 +651,6 @@ pub fn run_reset(
     } else {
         None
     };
-    let cancel = ctx.cancel_token().clone();
     let report = backup::factory_reset(
         overlay.path(),
         application.as_ref().map(|g| g.path()),
@@ -624,7 +665,7 @@ pub fn run_reset(
     }
     log::info!(
         "factory reset ({}): overlay {} entries, application {} entries removed, {} error(s)",
-        if req.full { "full" } else { "configuration" },
+        if full { "full" } else { "configuration" },
         report.overlay_removed,
         report.application_removed,
         report.errors.len()
@@ -632,29 +673,54 @@ pub fn run_reset(
     Ok(report)
 }
 
+/// Whether the application partition holds XorOS Link state (RST-4 is offered). Mounts it read-only.
+pub fn link_state_present(backend: &dyn SystemBackend) -> Result<bool, String> {
+    let application = backend
+        .mount_partition(PartRole::Application, false)
+        .map_err(|e| e.to_string())?;
+    let present = backup::link_present(application.path());
+    application.unmount().map_err(|e| e.to_string())?;
+    Ok(present)
+}
+
 pub fn reset_summary(req: &ResetRequest, r: &ResetReport) -> String {
-    let mut t = format!(
-        "{} done.\n\n  overlay: {} entries removed{}\n",
-        if req.full {
-            "Full factory reset"
-        } else {
-            "Configuration reset"
-        },
-        r.overlay_removed,
-        if req.reset_rescue_settings {
-            " (rescue settings too)"
-        } else {
-            " (rescue settings kept)"
+    let mut t = match req.kind {
+        ResetKind::Link => format!(
+            "XorOS Link reset done.\n\n  application/link: {} entries removed\n",
+            r.link_removed
+        ),
+        kind => {
+            let mut t = format!(
+                "{} done.\n\n  overlay: {} entries removed{}\n",
+                if kind == ResetKind::Full {
+                    "Full factory reset"
+                } else {
+                    "Configuration reset"
+                },
+                r.overlay_removed,
+                if req.reset_rescue_settings {
+                    " (rescue settings too)"
+                } else {
+                    " (rescue settings kept)"
+                }
+            );
+            if kind == ResetKind::Full {
+                t.push_str(&format!(
+                    "  application: {} entries removed\n",
+                    r.application_removed
+                ));
+            }
+            t
         }
-    );
-    if req.full {
-        t.push_str(&format!(
-            "  application: {} entries removed\n",
-            r.application_removed
-        ));
-    }
+    };
     if r.errors.is_empty() {
-        t.push_str("\nNo errors. The normal system starts with the /etc of its slot.");
+        t.push_str(match req.kind {
+            ResetKind::Link => {
+                "\nNo errors. The normal system starts in setup: the owner sets the device up again with the \
+                 app (it stays owned by the same account)."
+            }
+            _ => "\nNo errors. The normal system starts with the /etc of its slot.",
+        });
     } else {
         t.push_str(&format!(
             "\n{} entries could not be deleted:\n",
@@ -713,6 +779,79 @@ mod tests {
         let s = b.external_sticks().expect("sticks");
         assert_eq!(s.len(), 1);
         s.into_iter().next().expect("stick")
+    }
+
+    #[test]
+    fn link_state_is_never_backed_up_and_has_its_own_reset() {
+        let (d, b) = sim();
+        let st = stick(&b);
+        let parts = d.path().join("parts");
+        let link = parts.join("application/link");
+        fs::create_dir_all(link.join("keys")).expect("mkdir");
+        fs::write(link.join("keys/op-1.pem"), "KEY").expect("w");
+        fs::write(link.join("journal.json"), "j1").expect("w");
+        assert!(link_state_present(b.as_ref()).expect("check"));
+
+        // BAK-1a: export without link/, Replace import neither restores nor deletes it.
+        let roles = vec![PartitionRole::Overlay, PartitionRole::Application];
+        let req = ExportRequest { roles: roles.clone(), stick: st.clone() };
+        let bb = Arc::clone(&b);
+        in_task(move |ctx| run_export(bb.as_ref(), &req, ctx)).expect("export");
+        let found = list_stick_backups(b.as_ref(), &st).expect("list");
+        let import = |mode| ImportRequest {
+            stick: st.clone(),
+            dir_rel: found[0].dir_rel.clone(),
+            name: found[0].info.name.clone(),
+            roles: roles.clone(),
+            mode,
+        };
+        fs::remove_dir_all(&link).expect("rm");
+        fs::remove_dir_all(parts.join("application/app")).expect("rm");
+        let (bb, r) = (Arc::clone(&b), import(ImportMode::Replace));
+        in_task(move |ctx| run_import(bb.as_ref(), &r, ctx)).expect("import");
+        assert!(parts.join("application/app/config.json").exists(), "data restored");
+        assert!(!link.exists(), "the archive holds no Link state");
+        fs::create_dir_all(&link).expect("mkdir");
+        fs::write(link.join("journal.json"), "j2").expect("w");
+        for mode in [ImportMode::Replace, ImportMode::Merge] {
+            let (bb, r) = (Arc::clone(&b), import(mode));
+            in_task(move |ctx| run_import(bb.as_ref(), &r, ctx)).expect("import");
+            assert_eq!(fs::read_to_string(link.join("journal.json")).expect("r"), "j2", "{mode:?} keeps link/");
+        }
+
+        // RST-1 keeps the Link state.
+        let reset = |kind, word: &str| ResetRequest {
+            kind,
+            reset_rescue_settings: false,
+            confirmation: word.into(),
+        };
+        let (bb, r) = (Arc::clone(&b), reset(ResetKind::Config, "RESET"));
+        in_task(move |ctx| run_reset(bb.as_ref(), &r, ctx)).expect("reset");
+        assert!(link.join("journal.json").exists());
+
+        // RST-4: confirmation required, then only link/ goes.
+        let (bb, r) = (Arc::clone(&b), reset(ResetKind::Link, "reset"));
+        assert!(in_task(move |ctx| run_reset(bb.as_ref(), &r, ctx)).is_err());
+        assert!(link.exists());
+        fs::write(parts.join("overlay/overlays/etc/upper/hostname"), "kept\n").expect("w");
+        let (bb, r) = (Arc::clone(&b), reset(ResetKind::Link, "RESET"));
+        let rep = in_task(move |ctx| run_reset(bb.as_ref(), &r, ctx)).expect("link reset");
+        assert_eq!(rep.link_removed, 2, "link/ and journal.json");
+        assert!(!link.exists());
+        assert!(parts.join("application/app/config.json").exists(), "apps stay");
+        assert!(parts.join("overlay/overlays/etc/upper/hostname").exists(), "/etc changes stay");
+        let summary = reset_summary(&reset(ResetKind::Link, "RESET"), &rep);
+        assert!(summary.contains("starts in setup"), "{summary}");
+        assert!(!link_state_present(b.as_ref()).expect("check"));
+        let (bb, r) = (Arc::clone(&b), reset(ResetKind::Link, "RESET"));
+        let e = in_task(move |ctx| run_reset(bb.as_ref(), &r, ctx)).unwrap_err();
+        assert!(e.contains("no XorOS Link state"), "{e}");
+
+        // RST-2 removes it with everything else.
+        fs::create_dir_all(&link).expect("mkdir");
+        let (bb, r) = (Arc::clone(&b), reset(ResetKind::Full, "RESET"));
+        in_task(move |ctx| run_reset(bb.as_ref(), &r, ctx)).expect("full reset");
+        assert!(!link.exists());
     }
 
     #[test]
@@ -782,7 +921,7 @@ mod tests {
         // RST-3: wrong word refused, nothing deleted
         let bb = Arc::clone(&b);
         let bad = ResetRequest {
-            full: true,
+            kind: ResetKind::Full,
             reset_rescue_settings: false,
             confirmation: "reset".into(),
         };
@@ -791,7 +930,7 @@ mod tests {
         // RST-1 keeps application and rescue settings
         let bb = Arc::clone(&b);
         let req1 = ResetRequest {
-            full: false,
+            kind: ResetKind::Config,
             reset_rescue_settings: false,
             confirmation: "RESET".into(),
         };
@@ -804,7 +943,7 @@ mod tests {
         // RST-2
         let bb = Arc::clone(&b);
         let req2 = ResetRequest {
-            full: true,
+            kind: ResetKind::Full,
             reset_rescue_settings: true,
             confirmation: " RESET ".into(),
         };

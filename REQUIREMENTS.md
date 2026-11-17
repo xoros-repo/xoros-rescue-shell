@@ -473,7 +473,7 @@ Requirements:
   ```
   xoros-backup.json          first entry: metadata (below)
   overlay/...                content of the overlay partition root (excluding overlays/etc/work and lost+found)
-  application/...            content of the application partition root (excluding lost+found)
+  application/...            content of the application partition root (excluding lost+found and link/, BAK-1a)
   ```
 
   `xoros-backup.json`:
@@ -483,6 +483,10 @@ Requirements:
     "partitions": { "overlay": {"files": 120, "bytes": 81234}, "application": {"files": 5321, "bytes": 1234567890} },
     "app_version": "0.2.0" }
   ```
+- **BAK-1a (P1)** The XorOS Link state `application:/link` (operational private key, credentials, journal, `DIST-21`)
+  is never exported: a backup on a stick would carry a usable device credential, and a restore onto another device
+  would clone it. A restored device keeps its own `link/` (Replace mode included, BAK-4) or, without one, re-enrolls
+  with its owner (`../xoros-link-protocol/docs/specs.md` §5.4).
 - **BAK-2 (P1)** The archive MUST preserve: regular files, directories, symlinks, hard links, character/block device
   nodes (overlayfs whiteouts are char devices 0:0), FIFOs, numeric uid/gid (no name mapping), mode incl.
   setuid/setgid/sticky, mtime, and extended attributes (pax `SCHILY.xattr.*`), in particular `trusted.overlay.*` and
@@ -493,9 +497,11 @@ Requirements:
 - **BAK-4 (P1)** Import from stick: list backups found on the stick (root and `xoros/backups/`), show the metadata,
   verify the `.sha256` file before extracting. The user chooses which partitions to restore (only those in the
   archive) and the mode:
-  - **Replace** (default): delete everything on the target partition (except `lost+found`), then extract.
+  - **Replace** (default): delete everything on the target partition (except `lost+found` and, on `application`,
+    `link/`), then extract.
   - **Merge**: extract over existing files (overwrite on conflict).
-  For `overlay`, always recreate an empty `overlays/etc/work` directory afterwards. The rescue shell's own `rescue/`
+  For `overlay`, always recreate an empty `overlays/etc/work` directory afterwards. For `application`, Replace keeps
+  `link/` (BAK-1a) and Merge never writes into it. The rescue shell's own `rescue/`
   directory on the overlay partition is kept in both modes and not restored from the backup (the current rescue
   settings win). A machine mismatch with the device is a warning, not an error.
 - **BAK-4a (P1)** A backup that cannot be verified MUST NOT be imported (there is no "import anyway"). Refusal happens
@@ -519,11 +525,20 @@ Requirements:
 
 - **RST-1 (P1)** Reset configuration: delete the content of `overlay` (keeps the rescue's own `rescue/` directory
   unless the user also chooses "reset rescue settings"). Result: the normal system starts with the `/etc` shipped in
-  the slot.
-- **RST-2 (P1)** Full reset: overlay as above plus delete all data on `application`. Neither reset touches the
-  `factory` partition (`DEV-5`): the device keeps its factory identity and, with XorOS Link, its owner.
-- **RST-3 (P1)** Both require typed confirmation (`RESET`) and offer "export a backup first" (`BAK-1`) when a stick is
-  present.
+  the slot. The XorOS Link enrollment and the apps on `application` stay (`DIST-21`): a device whose network
+  settings broke is repaired without re-enrolling.
+- **RST-2 (P1)** Full reset: overlay as above plus delete all data on `application`, including the XorOS Link state.
+  No reset touches the `factory` partition (`DEV-5`): the device keeps its factory identity and, with XorOS Link, its
+  owner on the server.
+- **RST-4 (P1)** Reset XorOS Link: delete `application:/link` only (operational keys, credentials, journal, trust
+  bundle, command records; `DIST-21`). This is the Link factory reset (`../xoros-link-protocol/docs/specs.md` §9.2):
+  the normal system starts in setup, the owner re-enrolls the device (§5.4), ownership on the server is unchanged.
+  Apps and their data stay; Symbiote starts them again only after re-enrollment
+  (`../xoros-symbiote-device/REQUIREMENTS.md` `AG-5`). When `application:/link` does not exist the action says
+  that the device is not enrolled and changes nothing. No "export a backup first" offer: the Link state is never in a
+  backup (BAK-1a). CLI: `backup reset link --confirm RESET`.
+- **RST-3 (P1)** All resets require typed confirmation (`RESET`); RST-1 and RST-2 offer "export a backup first"
+  (`BAK-1`) when a stick is present.
 
 ### 6.7 Network (`NET`)
 
@@ -979,6 +994,11 @@ described in the corresponding requirement.
 | DIST-18 | Pinned builds: a published build can be pinned (`publish-ota.sh --pin=<timestamp>`) and unpinned (`--unpin=`); a pinned build stays on the server and does not count towards the two builds kept by `DIST-16`, e.g. a release or a known-good build to go back to. The pin is a flag in the signed `manifest.json` (`XC-54`, `XC-83`, `XT-15`, `XD-10` in `../xoros-xor-tool/REQUIREMENTS.md`); devices that do not know it ignore it. | `OTA-3` | Only the two newest builds of a flavor are online. |
 | DIST-19 | Factory partition (`DEV-5`): every machine's `.wks` adds `part --part-name factory --label factory --fstype ext4 --fixed-size 16M` after `overlay`; a post-processing step of the image (`sgdisk --transpose=6:7`) swaps the GPT entries, so `application` keeps entry 6 and stays last on the disk. The normal system mounts `/factory` read-only (`nofail`, mode 0700). `scripts/flash.sh` preserves the factory identity: before writing an image to a drive that has a provisioned `factory` partition, it copies the partition to a private temporary file in RAM (`/dev/shm`, mode 0600), writes it back after the image, and erases the copy; `--wipe-factory` skips this. `xor` provides the provisioning command (`XT-16` in `../xoros-xor-tool/REQUIREMENTS.md`). | XorOS Link factory identity (`../xoros-link-device/docs/specs.md` Appendix A.1) | No place for a per-device key that survives resets, OTA and re-flashing. |
 | DIST-20 | Build identity in `/xoros.env` (4.4): `scripts/build.sh` passes the commit of the `xoros-distro` checkout (`-dirty` with uncommitted or untracked files; `docker/run.sh` determines it on the host, as the build container has no `.git`) and, when set, a build timestamp to the image recipe (`conf/auto.conf`), which writes `SOURCE_REVISION` and uses the timestamp as `TIMESTAMP` instead of the image's own build time. `build.sh -b=all` and the `Build Distro` workflow set the timestamp once per run (start of the run, UTC), so every board of the run carries the same `TIMESTAMP`; a single-board local build keeps the image's build time. Both values are task inputs of the image, so a new commit or a new run rebuilds it instead of taking an image with old values from sstate. | Matching builds across boards (same source, same run) | Builds of one run differ in `TIMESTAMP` and nothing records their source. |
+| DIST-21 | Persistent service state on the `application` partition: XorOS Link in `/opt/link` and the Symbiote agent in `/opt/symbiote` (directories created by the services, mode 0700, root; the services start after `opt.mount`). `/var` is volatile on the read-only root, so nothing of them lives there. Resets: RST-1 keeps both, RST-4 erases `/opt/link`, RST-2 erases everything; backups never contain `/opt/link` (BAK-1a). | Link device A.2 (`../xoros-link-device/docs/specs.md`); Symbiote `DEP-3` (`../xoros-symbiote-device/REQUIREMENTS.md`) | Enrollment and deployments are lost on every reboot. |
+| DIST-22 | Docker and kiosk for Symbiote: Docker's `data-root` is `/opt/docker` (`/etc/docker/daemon.json` in the image; `docker.service` after `opt.mount`), so images and containers live on `application`, survive OTA updates and RST-1 and are removed by RST-2. In images with the Symbiote agent the kiosk shows its gateway (`KIOSK_URL=http://127.0.0.1:8800/` in the image's `/etc/default/xoros-kiosk`). | Symbiote `DSP-1`, `DEP-7`, `AG-5` | Docker writes to the volatile `/var/lib/docker`: every reboot loses all images. |
+| DIST-23 | Symbiote hardware bus: a dedicated `dbus-daemon` instance (`symbiote-hwbus.service`, its own configuration, socket `/run/symbiote/hw/bus`) whose policy file is generated by the agent; udev rules give each hardware provider's system user its device nodes only. | Symbiote `HW-1`, `HW-6`, `HW-7` | No hardware access for apps (M2). |
+| DIST-24 | XorOS Link prerequisites in normal images: BlueZ (`bluetoothd`, with a D-Bus policy limiting the agent to advertising and its GATT service), chrony with NTS servers (authenticated time after activation, Link protocol §5.1), and the Link trust baseline `/usr/share/xoros-link/trust-bundle.json` set per deployment environment at build time (a build variable, not a file in the layer). | Link device spec §6.2, A.3; Symbiote `AG-1` | No BLE setup; no trustworthy time on the Raspberry Pi (no RTC). |
+| DIST-25 | Symbiote agent recipe (Rust, from `../xoros-symbiote-device`, pinned like the rescue shell) in normal images: `symbiote-agent.service` after `docker.service` and `opt.mount` (DIST-21), `Restart=always`, the console command `symbiote` (`setup` opens a setup window, `AG-4`). | Symbiote `AG-1` .. `AG-4` | No onboarding or deployments on XorOS. |
 
 ## 13. Current state of the app (for orientation)
 

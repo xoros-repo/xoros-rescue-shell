@@ -67,6 +67,7 @@ pub const TITLE_EXPORT: &str = "Export backup to stick";
 pub const TITLE_IMPORT: &str = "Import backup from stick";
 pub const TITLE_CONFIG_RESET: &str = "Reset configuration";
 pub const TITLE_FULL_RESET: &str = "Full factory reset";
+pub const TITLE_LINK_RESET: &str = "Reset XorOS Link";
 
 pub const TASK_EXPORT: &str = "Backup export";
 pub const TASK_IMPORT: &str = "Backup import";
@@ -89,11 +90,16 @@ persistent partitions before resetting?";
 
 pub const CONFIG_RESET_EXPLANATION: &str = "Deletes all changes to /etc of the normal system \
 (content of the overlay partition). The normal system then starts with the /etc shipped in \
-its slot. Data on the application partition is kept.";
+its slot. Data on the application partition, including the XorOS Link enrollment, is kept.";
 
 pub const FULL_RESET_EXPLANATION: &str = "Deletes all changes to /etc of the normal system \
 (overlay partition) AND all data on the application partition (/opt: apps, Docker data, \
-user data).";
+user data, the XorOS Link enrollment).";
+
+pub const LINK_RESET_EXPLANATION: &str = "Deletes the XorOS Link enrollment of this device \
+(its operational keys and credentials in /opt/link). The normal system then starts in setup and \
+the owner sets the device up again with the app; it stays owned by the same account. Apps, their \
+data and the /etc changes are kept. The factory identity is never touched.";
 
 // --- Tests menu (TST-*) ---
 

@@ -91,6 +91,11 @@ pub const OVERLAY_UPPER_DIR: &str = "overlays/etc/upper";
 /// The rescue shell's own directory on the overlay partition (CFG-1, RST-1, BAK-4).
 pub const RESCUE_DIR: &str = "rescue";
 
+/// XorOS Link state on the application partition (`/opt/link` in the normal system, DIST-21): operational keys,
+/// credentials, journal. Never archived or restored (BAK-1a); kept by RST-1 and by Replace imports, deleted by RST-4
+/// and RST-2.
+pub const LINK_DIR: &str = "link";
+
 /// ext4 `lost+found`: never archived, never deleted.
 pub const LOST_FOUND: &str = "lost+found";
 

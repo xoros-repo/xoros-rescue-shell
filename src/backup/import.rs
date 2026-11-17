@@ -15,7 +15,7 @@ use super::error::{BackupError, ChecksumProblem, IoContext, Result};
 use super::fsops;
 use super::meta::{
     part_name, BackupMetadata, PartitionRole, ARCHIVE_PREFIX, ARCHIVE_SUFFIX, CHECKSUM_SUFFIX,
-    FORMAT_VERSION, LOST_FOUND, METADATA_NAME, OVERLAY_WORK_DIR, RESCUE_DIR, STICK_BACKUP_DIR,
+    FORMAT_VERSION, LINK_DIR, LOST_FOUND, METADATA_NAME, OVERLAY_WORK_DIR, RESCUE_DIR, STICK_BACKUP_DIR,
 };
 use super::progress::{CancelToken, Phase, ProgressFn, Reporter};
 use super::split::{hex, MultiPartReader};
@@ -727,10 +727,13 @@ pub fn import(
 /// the *current* `rescue/` directory on the overlay in both modes: Replace does not delete it and
 /// neither mode restores the archived one (see [`keeps_current_rescue_dir`]). Export still
 /// archives `rescue/`, so a backup is complete (BAK-4).
+///
+/// On `application` the device's own XorOS Link state ([`LINK_DIR`]) stays: it is never in an archive (BAK-1a), so
+/// Replace keeps it instead of leaving the device without its enrollment.
 fn replace_keep(role: PartitionRole) -> &'static [&'static str] {
     match role {
         PartitionRole::Overlay => &[LOST_FOUND, RESCUE_DIR],
-        PartitionRole::Application => &[LOST_FOUND],
+        PartitionRole::Application => &[LOST_FOUND, LINK_DIR],
     }
 }
 

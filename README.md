@@ -106,7 +106,7 @@ xoros-rescue-shell [--sim <dir>] --cli backup list <stick>
 xoros-rescue-shell [--sim <dir>] --cli backup export <stick> [overlay] [application]
 xoros-rescue-shell [--sim <dir>] --cli backup verify <stick> <name>
 xoros-rescue-shell [--sim <dir>] --cli backup import <stick> <name> [--merge] [overlay] [application]
-xoros-rescue-shell [--sim <dir>] --cli backup reset config|full --confirm RESET [--reset-rescue]
+xoros-rescue-shell [--sim <dir>] --cli backup reset config|full|link --confirm RESET [--reset-rescue]
 xoros-rescue-shell [--sim <dir>] --cli update check [<source>]
 xoros-rescue-shell [--sim <dir>] --cli update scan <stick>
 xoros-rescue-shell [--sim <dir>] --cli update start --slot A|B|AB [<source>] [--image <timestamp>]

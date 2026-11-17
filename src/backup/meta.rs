@@ -18,7 +18,7 @@ pub const ARCHIVE_SUFFIX: &str = ".tar.gz";
 pub const CHECKSUM_SUFFIX: &str = ".sha256";
 // Paths on the stick and the overlay partition live in the app constants module (NF-3).
 pub use crate::constants::{
-    FAT_MAX_PART_SIZE, LOST_FOUND, OVERLAY_UPPER_DIR, OVERLAY_WORK_DIR, RESCUE_DIR,
+    FAT_MAX_PART_SIZE, LINK_DIR, LOST_FOUND, OVERLAY_UPPER_DIR, OVERLAY_WORK_DIR, RESCUE_DIR,
     STICK_BACKUP_DIR,
 };
 
@@ -57,11 +57,13 @@ impl PartitionRole {
         }
     }
 
-    /// Paths relative to the partition root that are not archived and not restored.
+    /// Paths relative to the partition root that are not archived and not restored. The XorOS Link state
+    /// ([`LINK_DIR`]) holds a device credential: a backup would carry it, a restore onto another device would clone it
+    /// (BAK-1a).
     pub fn excluded(self) -> &'static [&'static str] {
         match self {
             PartitionRole::Overlay => &[LOST_FOUND, OVERLAY_WORK_DIR],
-            PartitionRole::Application => &[LOST_FOUND],
+            PartitionRole::Application => &[LOST_FOUND, LINK_DIR],
         }
     }
 

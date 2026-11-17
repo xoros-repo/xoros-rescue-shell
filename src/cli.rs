@@ -76,7 +76,7 @@ Usage:
   xoros-rescue-shell [--sim <dir>] --cli backup export <stick> [overlay] [application]
   xoros-rescue-shell [--sim <dir>] --cli backup verify <stick> <name>
   xoros-rescue-shell [--sim <dir>] --cli backup import <stick> <name> [--merge] [overlay] [application]
-  xoros-rescue-shell [--sim <dir>] --cli backup reset config|full --confirm RESET [--reset-rescue]
+  xoros-rescue-shell [--sim <dir>] --cli backup reset config|full|link --confirm RESET [--reset-rescue]
   xoros-rescue-shell [--sim <dir>] --cli update check [<source options>] [--no-hash]
   xoros-rescue-shell [--sim <dir>] --cli update scan <stick>
   xoros-rescue-shell [--sim <dir>] --cli update start --slot A|B|AB [<source options>] [--image <timestamp>]
@@ -383,11 +383,15 @@ fn backup_cmd(app: &App, args: &[String]) -> Result<String, String> {
             Ok(summary)
         }
         Some("reset") => {
-            let full = match arg(1, "config|full")?.as_str() {
-                "config" => false,
-                "full" => true,
+            let kind = match arg(1, "config|full|link")?.as_str() {
+                "config" => backup_jobs::ResetKind::Config,
+                "full" => backup_jobs::ResetKind::Full,
+                "link" => backup_jobs::ResetKind::Link,
                 other => return Err(format!("Unknown reset kind '{other}'.")),
             };
+            if kind == backup_jobs::ResetKind::Link && args.iter().any(|a| a == "--reset-rescue") {
+                return Err("--reset-rescue applies to the config and full resets only.".into());
+            }
             let confirmation = args
                 .iter()
                 .position(|a| a == "--confirm")
@@ -395,7 +399,7 @@ fn backup_cmd(app: &App, args: &[String]) -> Result<String, String> {
                 .cloned()
                 .unwrap_or_default();
             let req = backup_jobs::ResetRequest {
-                full,
+                kind,
                 reset_rescue_settings: args.iter().any(|a| a == "--reset-rescue"),
                 confirmation,
             };
